@@ -60,6 +60,16 @@ _SCHEDULE_FROM_MODEL = {
     "linear_quadratic": linear_quadratic_schedule,
 }
 
+# Samplers that inject noise while sampling; each takes a ``generator``.
+_GENERATOR_SAMPLERS = {
+    "euler_ancestral", "euler_ancestral_anneal", "er_sde", "dpm_2_ancestral",
+    "dpmpp_2s_ancestral", "dpmpp_sde", "dpmpp_2m_sde", "dpmpp_2m_sde_heun", "dpmpp_3m_sde",
+    "res_multistep_ancestral", "infinity_aether", "lcm", "ddpm", "sa_solver", "sa_solver_pece",
+    "secant", "secant_anneal", "secant_onset", "seeds_2", "seeds_3",
+    "cogent", "cogent3", "cogent3_pump", "cogent3_pump_rate", "cogent3_pump_onset",
+    "cogent3_reward", "secant_anneal_reward", "cogent3_pump_onset_reward", "cogent3_pump_rate_reward",
+}
+
 
 @dataclass
 class PipelineInfo:
@@ -251,12 +261,18 @@ class _Pipeline:
         )
 
     def _sample(self, sampler, cfg, x, sigmas, policy, progress_callback=None,
-                preview_callback=None, deepcache_interval=1):
+                preview_callback=None, deepcache_interval=1, generator=None):
+        """Run ``sampler``. One in ``_GENERATOR_SAMPLERS`` draws its noise from
+        ``generator``, the seeded generator that drew the initial noise, as in
+        the flow pipelines. Callers pass ``None`` without a seed (an unseeded
+        ``torch.Generator`` starts from a fixed default seed), which leaves the
+        sampler on the global RNG."""
         # Match the input layout to NHWC weights so cuDNN never transposes.
         if policy.channels_last:
             x = x.contiguous(memory_format=torch.channels_last)
         # DeepCache (SD/SDXL UNet): a fresh cache per run, detached in finally.
         cache = DeepCache(deepcache_interval) if deepcache_interval > 1 else None
+        kwargs = {"generator": generator} if sampler in _GENERATOR_SAMPLERS else {}
         with staged([self.model.backbone], policy.device, policy.offload_unet):
             # inference_mode inside staged: weights move in normal mode so later
             # in-place LoRA still works.
@@ -265,7 +281,7 @@ class _Pipeline:
                     if cache is not None:
                         self.model.backbone._deepcache = cache
                     try:
-                        return get_sampler(sampler)(cfg, x, sigmas, callback=on_step)
+                        return get_sampler(sampler)(cfg, x, sigmas, callback=on_step, **kwargs)
                     finally:
                         if cache is not None:
                             self.model.backbone._deepcache = None
