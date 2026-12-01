@@ -150,7 +150,10 @@ class _Pipeline:
         key = (prompt, negative_prompt)
         enc = cache.get(key) if cache is not None else None
         if enc is None:
-            with staged(self._text_modules(), policy.device, policy.offload_idle):
+            # Encoded without autograd. A graph on the outputs would keep the
+            # encoders' device weights alive through sampling after staging
+            # parks them.
+            with staged(self._text_modules(), policy.device, policy.offload_idle), torch.no_grad():
                 enc = self._encode_conditioning(prompt, negative_prompt)
             if cache is not None:
                 cache.put(key, {k: v.detach().to("cpu") for k, v in enc.items()})
