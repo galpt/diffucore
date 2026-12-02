@@ -198,10 +198,11 @@ class _Pipeline:
 
     # --- sampling ------------------------------------------------------------
     def _denoiser(self, cond, uncond, cfg_scale, cfg_rescale=None,
-                  sigmas=None, cfg_interval=(0.0, 1.0), *, forecast: EwmaForecaster):
+                  sigmas=None, cfg_interval=(0.0, 1.0), *, forecast: EwmaForecaster | None = None):
         """The CFG x0 denoiser for the run over ``sigmas``. ``forecast`` is planned on them
         and stands in for the model on its planned steps; inpaint's ``MaskedDenoiser``
-        wraps the result, so the keep region is pinned on a forecast step as well."""
+        wraps the result, so the keep region is pinned on a forecast step as well.
+        Without ``forecast`` every step calls the model."""
         # ZTSNR checkpoints default to CFG rescale 0.7 (Lin et al.).
         if cfg_rescale is None:
             cfg_rescale = 0.7 if self.model.spec.zero_terminal_snr else 0.0
@@ -210,9 +211,12 @@ class _Pipeline:
         # Guidance interval over the run's actual (sliced) schedule.
         lo, hi = (guidance_interval_bounds(sigmas, *cfg_interval)
                   if sigmas is not None else (-math.inf, math.inf))
+        cfg = CFGDenoiser(denoiser, cond, uncond, scale=cfg_scale, rescale=cfg_rescale,
+                          sigma_lo=lo, sigma_hi=hi)
+        if forecast is None:
+            return cfg
         forecast.plan(sigmas)
-        return forecast.wrap(CFGDenoiser(denoiser, cond, uncond, scale=cfg_scale, rescale=cfg_rescale,
-                                         sigma_lo=lo, sigma_hi=hi))
+        return forecast.wrap(cfg)
 
     def _sigmas(self, scheduler, steps, device, dtype):
         """The full descending sigma schedule ([steps + 1] values, ending at 0)."""

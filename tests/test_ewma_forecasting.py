@@ -15,7 +15,7 @@ from torch import nn
 from diffucore.pipelines import ImageToImage, Inpaint, TextToImage, _base, _flux, _krea2, _moss, _zimage
 from diffucore.pipelines.inpaint import preprocess_mask
 from diffucore.runtime import ConditioningCache, DevicePolicy
-from diffucore.sampling import DiscreteSchedule, EwmaForecaster, FlowForecaster, UNetForecaster, make_betas
+from diffucore.sampling import DiscreteSchedule, EwmaForecaster, FlowForecaster, UNetForecaster, get_sampler, make_betas
 
 BETA = 0.8
 PLANNED = {2, 4, 6, 8}      # 10 steps, ratio 0.4, every step 1..8 eligible
@@ -132,8 +132,6 @@ def test_factory_refuses_an_unknown_family_and_bad_values():
 # --- a registry sampler driven through wrap() ------------------------------------
 
 def test_wrap_skips_the_planned_calls_of_a_registry_sampler():
-    from diffucore.sampling import get_sampler
-
     sigmas = torch.linspace(1.0, 0.0, 11)
     calls = []
 
@@ -255,6 +253,19 @@ def test_sd_forecast_sigma_is_a_flow_level(monkeypatch):
     eligible = sum(1 for s in sigmas[1:-2] if float(s) < 3.0)
     TextToImage(model)("p", "n", sampler="euler", forecast_ratio=0.9, **_ARGS)
     assert 0 < eligible < 8 and model.backbone.calls == 10 - eligible
+
+
+def test_sd_denoiser_without_a_forecast_calls_the_model_every_step(monkeypatch):
+    """Callers that pass no ``forecast`` get the plain CFG denoiser, as before the forecast."""
+    model, _ = _model(monkeypatch, "sd15")
+    pipe = _base._Pipeline(model)
+    sigmas = pipe._sigmas("karras", 10, torch.device("cpu"), torch.float32)
+    cond, uncond = {"context": torch.ones(1, 77, 8)}, {"context": torch.zeros(1, 77, 8)}
+    plain = pipe._denoiser(cond, uncond, 1.0, sigmas=sigmas)
+    off = pipe._denoiser(cond, uncond, 1.0, sigmas=sigmas, forecast=UNetForecaster())
+    assert type(plain).__name__ == "CFGDenoiser" and type(off) is type(plain)
+    x = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(0)) * sigmas[0]
+    assert torch.equal(get_sampler("euler")(plain, x, sigmas), get_sampler("euler")(off, x, sigmas))
 
 
 def _ewma(previews, region):
